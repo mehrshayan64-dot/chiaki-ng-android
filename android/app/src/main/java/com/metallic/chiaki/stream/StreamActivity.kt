@@ -120,11 +120,33 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 	private var debandRenderer: DebandRenderer? = null
 
 	private var subtitleReader: SubtitleReader? = null
+	private var videoSurface: android.view.Surface? = null
 
 	private fun setupSubtitleOutput(connectInfo: ConnectInfo) {
 		binding.surfaceView.visibility = View.GONE
 		binding.debandSurfaceView.visibility = View.GONE
 		window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+		// The video is drawn here, fully hidden behind the black label
+		val video = android.view.TextureView(this)
+		video.surfaceTextureListener = object: android.view.TextureView.SurfaceTextureListener {
+			override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, width: Int, height: Int) {
+				texture.setDefaultBufferSize(connectInfo.videoProfile.width, connectInfo.videoProfile.height)
+				videoSurface = android.view.Surface(texture)
+				attachSubtitleSurface()
+			}
+			override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
+				viewModel.session.detachSurface()
+				videoSurface?.release()
+				videoSurface = null
+				return true
+			}
+			override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, width: Int, height: Int) {
+				texture.setDefaultBufferSize(connectInfo.videoProfile.width, connectInfo.videoProfile.height)
+			}
+			override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {}
+		}
+		addContentView(video, android.view.ViewGroup.LayoutParams(-1, -1))
 
 		val label = android.widget.TextView(this).apply {
 			setBackgroundColor(android.graphics.Color.BLACK)
@@ -137,13 +159,13 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 		}
 		addContentView(label, android.view.ViewGroup.LayoutParams(-1, -1))
 		val profile = connectInfo.videoProfile
-		subtitleReader = SubtitleReader(profile.width, profile.height) { text ->
+		subtitleReader = SubtitleReader(video, profile.width, profile.height) { text ->
 			runOnUiThread { label.text = text }
 		}
 	}
 
 	private fun attachSubtitleSurface() {
-		subtitleReader?.let { viewModel.session.attachToSurface(it.surface) }
+		videoSurface?.let { viewModel.session.attachToSurface(it) }
 	}
 
 	private fun setupVideoOutput() {
