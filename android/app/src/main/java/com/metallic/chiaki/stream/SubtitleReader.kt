@@ -5,6 +5,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.TextureView
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -28,6 +33,8 @@ class SubtitleReader(private val video: TextureView, width: Int, height: Int, pr
 	private var ready = false
 	private var closed = false
 	private var lastText = ""
+	private var seenText = ""
+	private val network = Executors.newSingleThreadExecutor()
 
 	// Copies the current video frame twice a second
 	private val tick = object: Runnable
@@ -55,15 +62,49 @@ class SubtitleReader(private val video: TextureView, width: Int, height: Int, pr
 					.filter { (it.boundingBox?.top ?: 0) > frame.height * 0.65 }
 					.sortedBy { it.boundingBox?.top ?: 0 }
 					.joinToString(" ") { it.text }.trim()
-				if(!closed && text.length > 2 && text != lastText)
+				// Wait until the line reads the same twice (text may still be appearing)
+				val stable = text == seenText
+				seenText = text
+				if(!closed && stable && text.length > 2 && text != lastText)
 				{
 					lastText = text
-					translator.translate(text)
-						.addOnSuccessListener { onText(it) }
-						.addOnFailureListener { onText(text) }
+					translate(text)
 				}
 			}
 			.addOnCompleteListener { busy = false }
+	}
+
+	// Online translation first; the offline model is the fallback
+	private fun translate(text: String)
+	{
+		network.execute {
+			try
+			{
+				val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fa&dt=t&q=" + URLEncoder.encode(text, "UTF-8"))
+				val connection = url.openConnection() as HttpURLConnection
+				connection.connectTimeout = 2500
+				connection.readTimeout = 2500
+				val body = connection.inputStream.bufferedReader().use { it.readText() }
+				val parts = JSONArray(body).getJSONArray(0)
+				val result = (0 until parts.length()).joinToString("") { parts.getJSONArray(it).getString(0) }
+				handler.post { show(text, result) }
+			}
+			catch(e: Exception)
+			{
+				Log.w("SubtitleReader", "online translation failed", e)
+				handler.post {
+					if(!closed && ready)
+						translator.translate(text).addOnSuccessListener { show(text, "(آفلاین) " + it) }
+				}
+			}
+		}
+	}
+
+	private fun show(source: String, result: String)
+	{
+		// Skip answers for lines that are already gone
+		if(!closed && source == lastText)
+			onText(result)
 	}
 
 	init
@@ -79,6 +120,7 @@ class SubtitleReader(private val video: TextureView, width: Int, height: Int, pr
 	fun close()
 	{
 		closed = true
+		network.shutdownNow()
 		handler.removeCallbacks(tick)
 		ocr.close()
 		translator.close()
