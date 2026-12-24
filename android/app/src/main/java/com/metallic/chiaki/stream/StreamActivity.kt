@@ -84,8 +84,8 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 			showOverlay()
 		}
 
-		// Direct SurfaceView is the stable default. Debanding/RCAS remains optional.
-		setupVideoOutput()
+		// Subtitle-only mode: video is decoded off screen
+		setupSubtitleOutput(connectInfo)
 		
 		val prefs = Preferences(this)
 		if (prefs.touchscreenTouchpadEnabled) {
@@ -118,6 +118,33 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 	}
 
 	private var debandRenderer: DebandRenderer? = null
+
+	private var subtitleReader: SubtitleReader? = null
+
+	private fun setupSubtitleOutput(connectInfo: ConnectInfo) {
+		binding.surfaceView.visibility = View.GONE
+		binding.debandSurfaceView.visibility = View.GONE
+		window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+		val label = android.widget.TextView(this).apply {
+			setBackgroundColor(android.graphics.Color.BLACK)
+			setTextColor(android.graphics.Color.WHITE)
+			textSize = 30f
+			gravity = android.view.Gravity.CENTER
+			textDirection = View.TEXT_DIRECTION_RTL
+			setPadding(48, 48, 48, 48)
+			isClickable = true
+		}
+		addContentView(label, android.view.ViewGroup.LayoutParams(-1, -1))
+		val profile = connectInfo.videoProfile
+		subtitleReader = SubtitleReader(profile.width, profile.height) { text ->
+			runOnUiThread { label.text = text }
+		}
+	}
+
+	private fun attachSubtitleSurface() {
+		subtitleReader?.let { viewModel.session.attachToSurface(it.surface) }
+	}
 
 	private fun setupVideoOutput() {
 		val prefs = Preferences(this)
@@ -177,6 +204,7 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 		if (debandRenderer != null) {
 			binding.debandSurfaceView.onResume()
 		}
+		attachSubtitleSurface()
 		viewModel.session.resume()
 	}
 
@@ -193,12 +221,14 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 	{
 		super.onDestroy()
 		debandRenderer?.release()
+		subtitleReader?.close()
 		controlsDisposable.dispose()
 	}
 
 	private fun reconnect()
 	{
 		viewModel.session.shutdown()
+		attachSubtitleSurface()
 		viewModel.session.resume()
 	}
 
